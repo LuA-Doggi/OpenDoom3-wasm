@@ -3,317 +3,259 @@
 <head>
     <meta charset="utf-8">
     <meta http-equiv="Content-Type" content="text/html; charset=utf-8">
-    <title>idTech 4 WebAssembly port - Doom 3 Demo</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>D3wasm - Doom 3</title>
     <style>
-        body {
-            font-family: arial;
-            margin: 0;
-            background-color: black;
-        }
-
-        .emscripten {
-            position: relative;
-            padding-right: 0;
-            margin-left: auto;
-            margin-right: auto;
-            display: block;
-        }
-
-        div.emscripten {
-            margin-top: 5px;
-            text-align: center;
-            color: white;
-        }
-
-        div.emscripten_border {
-            border: 0px solid black;
-            position: relative;
-        }
-
-        /* the canvas *must not* have any border or padding, or mouse coords will be wrong */
-        canvas.emscripten {
-            border: 0px none;
-            background-color: black;
-        }
-
-        .spinner {
-            height: 30px;
-            width: 30px;
-            margin: 0;
-            margin-top: 0px;
-            margin-left: 20px;
-            display: inline-block;
-            vertical-align: top;
-
-            -webkit-animation: rotation .8s linear infinite;
-            -moz-animation: rotation .8s linear infinite;
-            -o-animation: rotation .8s linear infinite;
-            animation: rotation 0.8s linear infinite;
-
-            border-left: 0px solid rgb(235, 235, 235);
-            border-right: 0px solid rgb(235, 235, 235);
-            border-bottom: 0px solid rgb(235, 235, 235);
-            border-top: 0px solid rgb(120, 120, 120);
-
-            border-radius: 100%;
-            background-color: rgb(189, 215, 46);
-        }
-
-        @-webkit-keyframes rotation {
-            from {
-                -webkit-transform: rotate(0deg);
-            }
-            to {
-                -webkit-transform: rotate(360deg);
-            }
-        }
-
-        @-moz-keyframes rotation {
-            from {
-                -moz-transform: rotate(0deg);
-            }
-            to {
-                -moz-transform: rotate(360deg);
-            }
-        }
-
-        @-o-keyframes rotation {
-            from {
-                -o-transform: rotate(0deg);
-            }
-            to {
-                -o-transform: rotate(360deg);
-            }
-        }
-
-        @keyframes rotation {
-            from {
-                transform: rotate(0deg);
-            }
-            to {
-                transform: rotate(360deg);
-            }
-        }
-
-        #status {
-            display: inline-block;
-            vertical-align: top;
-            margin-top: 10px;
-            margin-left: 20px;
-            font-weight: bold;
-            color: rgb(120, 120, 120);
-        }
-
-        #help {
-            position: absolute;
-            background-color: black;
-            right: 10px;
-            top:   10px;
-            border-width: 1px;
-            border-color: gray;
-            border-style: solid;
-            text-align: justify;
-            color: white;
-            display: none;
-            z-index: 49;
-        }
-
-        #buttons {
-            position: absolute;
-            right: 10px;
-            z-index: 50;
-        }
-
-        #progress {
-            height: 20px;
-            width: 300px;
-        }
-
-        #controls {
-            display: inline-block;
-            float: right;
-            vertical-align: top;
-            margin-top: 5px;
-            margin-right: 20px;
-        }
-
-        #output {
-            width: 100%;
-            height: 200px;
-            margin: 0 auto;
-            margin-top: 0px;
-            border-left: 0px;
-            border-right: 0px;
-            padding-left: 0px;
-            padding-right: 0px;
-            display: block;
-            background-color: black;
-            color: white;
-            font-family: 'Lucida Console', Monaco, monospace;
-            outline: none;
-        }
+        body { font-family: arial; margin: 0; background-color: black; color: white; }
+        #toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px; background: #111; }
+        button, .file-button { background: #292929; border: 1px solid #777; border-radius: 4px; color: white; padding: 7px 10px; cursor: pointer; }
+        button:hover, .file-button:hover { background: #444; }
+        button:disabled { opacity: .5; cursor: wait; }
+        #status { min-height: 22px; padding: 8px; color: #b8d72e; }
+        #status.error { color: #ff8a80; }
+        #progress { width: 300px; max-width: 90%; }
+        #pk4-list { margin: 4px 8px 8px; padding-left: 24px; }
+        #game { position: relative; background: black; }
+        #game:fullscreen { width: 100vw; height: 100vh; display: grid; place-items: center; }
+        canvas.emscripten { display: block; border: 0; margin: 0 auto; background: black; width: min(960px, 100vw); height: auto; }
+        #game:fullscreen canvas.emscripten { width: 100%; height: 100%; object-fit: contain; }
+        #help { display: none; position: absolute; z-index: 49; right: 10px; top: 50px; max-width: 420px; padding: 10px; border: 1px solid gray; background: rgba(0,0,0,.95); }
+        #spinner { display: inline-block; height: 30px; width: 30px; margin: 8px; border: 2px solid #aaa; border-right-color: transparent; border-radius: 100%; animation: spin .8s linear infinite; }
+        @keyframes spin { to { transform: rotate(360deg); } }
     </style>
 </head>
 <body>
-<div class="emscripten">
-    <div id="title">
-        <b><a href="http://www.continuation-labs.com/projects/d3wasm" style="color: rgb(128,128,255)">D3wasm</a></b> -
-        An experimental port of <a href="https://en.wikipedia.org/wiki/Id_Tech_4" style="color: rgb(200,200,200)">id Tech 4</a> engine to
-        <a href="https://emscripten.org/" style="color: rgb(200,200,200)">Emscripten</a> / <a href="https://webassembly.org/" style="color: rgb(200,200,200)">WebAssembly</a>
+    <div id="toolbar">
+        <b>D3wasm</b>
+        <button id="fullscreen" type="button">Fullscreen</button>
+        <button id="popup" type="button">Open in pop-up window</button>
+        <label class="file-button" for="pk4-input">Load local PK4 files</label>
+        <input id="pk4-input" type="file" accept=".pk4,.PK4,application/octet-stream" multiple hidden>
+        <button id="reload" type="button" hidden>Reload engine</button>
+        <button type="button" onclick="toggleHelp()">Help</button>
     </div>
-    <div id="buttons">
-        <br><input type="checkbox" onclick="showHelp()">Show help</input>
+
+    <div id="status" role="status" aria-live="polite">Preparing game files...</div>
+    <progress id="progress" value="0" max="100" hidden></progress>
+    <ul id="pk4-list" aria-label="Mounted PK4 files"></ul>
+
+    <div id="game">
+        <canvas class="emscripten" id="canvas" oncontextmenu="event.preventPreventDefault()" tabindex="-1"></canvas>
     </div>
-</div>
 
-<div class="emscripten">Online demonstration running <b>Doom 3 Demo</b></div>
-<div class="emscripten"><b>Hint:</b> use HOME key instead of ESC key (go to main menu), and INSERT key instead of ` key (open console)</div>
-
-<div class="spinner" id='spinner'></div>
-<div class="emscripten" id="status">Downloading...</div>
-
-<div class="emscripten">
-    <progress value="0" max="100" id="progress" hidden=1></progress>
-</div>
-
-<div class="emscripten_border">
     <div id="help">
-        <b>/help</b><br><br>
-        <b>Keyboard:</b><br> Use the HOME key to go to the main menu or skip cinematic (instead of ESC key), and INSERT key to open game console (instead of ~ or `).
-        <br>Arrow keys are "WASD" by default, and can be changed in-game.
-        <br><br><b>Video:</b><br> Resolution is 960x640 by default (3:2 aspect ratio), and can be changed in-game. Use Alt+Enter to restart video (ie. "vid-restart" command).
-        </div>
-    <canvas class="emscripten" id="canvas" oncontextmenu="event.preventDefault()" tabindex=-1></canvas>
-</div>
-<div class="emscripten" id="infos" style="display: none">
-    All information about this port, including purpose, source code, technical details, and legal info can be found on the <a href="http://www.continuation-labs.com/projects/d3wasm">project</a> page.
-</div>
-<div class="emscripten" id="disclaimer" style="text-align: justify; margin:auto; width: 75%; display: none">
-    <br>Disclaimer: <br>The D3wasm project and this online demonstration are in no way associated with or supported by
-    id Software, Bethesda Softworks or ZeniMax Media Inc. <br>DOOM, id, id Software, id Tech and related logos are
-    registered trademarks or trademarks of id Software LLC in the U.S. and/or other countries. All Rights Reserved.
-    <br><br>
-    The <b>D3wasm</b> source code is a derivative work of the <a href="https://dhewm3.org/">dhewm3</a> project, itself a
-    derivative work of the General Public License source code release of Doom 3.
-    <br><br>
-    The <b>Doom 3 Demo</b> is available from Fileplanet (<a href=https://www.fileplanet.com/archive/p-15998/DOOM-3-Demo>link</a>).
-    <br><br>
-</div>
+        <b>Keyboard:</b><br>
+        Use HOME instead of ESC to return to the menu or skip a cinematic.<br>
+        Use INSERT instead of ~ or ` to open the console.<br>
+        Arrow keys are WASD by default and can be changed in-game.<br><br>
+        Use the local PK4 picker to select files you are legally entitled to use. The files are saved in IndexedDB and mounted at <code>/base/</code> before the engine starts.
+    </div>
+    <div id="spinner"></div>
 
-<!--<textarea id="output" rows="8"></textarea> -->
+<script>
+(() => {
+    'use strict';
 
-<script type='text/javascript'>
-  var statusElement = document.getElementById('status');
-  var progressElement = document.getElementById('progress');
-  var spinnerElement = document.getElementById('spinner');
+    const DEMO_URL = 'https://github.com/Abdess/retrobios/releases/download/large-files/demo00.pk4';
+    const DB_NAME = 'OpenDoom3-wasm';
+    const STORE_NAME = 'pk4-files';
+    const statusElement = document.getElementById('status');
+    const progressElement = document.getElementById('progress');
+    const spinnerElement = document.getElementById('spinner');
+    const fileInput = document.getElementById('pk4-input');
+    const reloadButton = document.getElementById('reload');
+    let pk4Files = [];
 
-  function showHelp() {
-    var helpElement = document.getElementById('help');
-    if (helpElement.style.display != "block") {
-      helpElement.style.display = "block";
-    } else {
-      helpElement.style.display = "none";
-    }
-  }
-
-  function showDisclaimer() {
-    var infosElement = document.getElementById('infos');
-    if (infosElement.style.display != "block") {
-      infosElement.style.display = "block";
-    }
-    var disclaimerElement = document.getElementById('disclaimer');
-    if (disclaimerElement.style.display != "block") {
-      disclaimerElement.style.display = "block";
-    }
-  }
-
-  var Module = {
-    preRun: [],
-    postRun: [showDisclaimer],
-    print: (function () {
-      var element = document.getElementById('output');
-      if (element) element.value = ''; // clear browser cache
-      return function (text) {
-        if (arguments.length > 1) text = Array.prototype.slice.call(arguments).join(' ');
-        // These replacements are necessary if you render to raw HTML
-        //text = text.replace(/&/g, "&amp;");
-        //text = text.replace(/</g, "&lt;");
-        //text = text.replace(/>/g, "&gt;");
-        //text = text.replace('\n', '<br>', 'g');
-        console.log(text);
-        if (element) {
-          element.value += text + "\n";
-          element.scrollTop = element.scrollHeight; // focus on bottom
-        }
-      };
-    })(),
-    printErr: function (text) {
-      if (arguments.length > 1) text = Array.prototype.slice.call(arguments).join(' ');
-      console.error(text);
-    },
-    canvas: (function () {
-      var canvas = document.getElementById('canvas');
-
-      // As a default initial behavior, pop up an alert when webgl context is lost. To make your
-      // application robust, you may want to override this behavior before shipping!
-      // See http://www.khronos.org/registry/webgl/specs/latest/1.0/#5.15.2
-      canvas.addEventListener("webglcontextlost", function (e) {
-        alert('WebGL context lost. You will need to reload the page.');
-        e.preventDefault();
-      }, false);
-
-      return canvas;
-    })(),
-    hideStatus: function() {
-      statusElement.style.display = "none";
-    },
-    showStatus: function() {
-      statusElement.style.display = "inline-block";
-    },
-    setStatus: function (text) {
-      if (!Module.setStatus.last) Module.setStatus.last = {time: Date.now(), text: ''};
-      if (text === Module.setStatus.last.text) return;
-      var m = text.match(/([^(]+)\((\d+(\.\d+)?)\/(\d+)\)/);
-      var now = Date.now();
-      if (m && now - Module.setStatus.last.time < 30) return; // if this is a progress update, skip it if too soon
-      Module.setStatus.last.time = now;
-      Module.setStatus.last.text = text;
-      if (m) {
-        text = m[1];
-        progressElement.value = parseInt(m[2]) * 100;
-        progressElement.max = parseInt(m[4]) * 100;
-        progressElement.hidden = false;
-        spinnerElement.hidden = false;
-      } else {
-        progressElement.value = null;
-        progressElement.max = null;
-        progressElement.hidden = true;
-        if (!text) spinnerElement.style.display = 'none';
-      }
-      statusElement.innerHTML = text;
-    },
-    totalDependencies: 0,
-    monitorRunDependencies: function (left) {
-      this.totalDependencies = Math.max(this.totalDependencies, left);
-      Module.setStatus(left ? 'Preparing... (' + (this.totalDependencies - left) + '/' + this.totalDependencies + ')' : 'All downloads complete.');
-      if (!left) {
-        Module.hideStatus();
-      }
-      else {
-        Module.showStatus();
-      }
-    }
-  };
-  Module.setStatus('Downloading...');
-  window.onerror = function (event) {
-    // TODO: do not warn on ok events like simulating an infinite loop or exitStatus
-    Module.setStatus('Exception thrown, see JavaScript console');
-    spinnerElement.style.display = 'none';
-    Module.setStatus = function (text) {
-      if (text) Module.printErr('[post-exception status] ' + text);
+    window.toggleHelp = function () {
+        const help = document.getElementById('help');
+        help.style.display = help.style.display === 'block' ? 'none' : 'block';
     };
-  };
+
+    function setStatus(text, error = false) {
+        statusElement.textContent = text;
+        statusElement.classList.toggle('error', error);
+    }
+
+    function openDatabase() {
+        return new Promise((resolve, reject) => {
+            const request = indexedDB.open(DB_NAME, 1);
+            request.onupgradeneeded = () => {
+                if (!request.result.objectStoreNames.contains(STORE_NAME)) {
+                    request.result.createObjectStore(STORE_NAME, { keyPath: 'name' });
+                }
+            };
+            request.onsuccess = () => resolve(request.result);
+            request.onerror = () => reject(request.error || new Error('Could not open IndexedDB'));
+        });
+    }
+
+    function readFiles(database) {
+        return new Promise((resolve, reject) => {
+            const request = database.transaction(STORE_NAME, 'readonly').objectStore(STORE_NAME).getAll();
+            request.onsuccess = () => resolve(request.result || []);
+            request.onerror = () => reject(request.error || new Error('Could not read stored PK4 files'));
+        });
+    }
+
+    function saveFiles(database, records) {
+        return new Promise((resolve, reject) => {
+            const transaction = database.transaction(STORE_NAME, 'readwrite');
+            const store = transaction.objectStore(STORE_NAME);
+            records.forEach(record => store.put(record));
+            transaction.oncomplete = () => resolve();
+            transaction.onerror = () => reject(transaction.error || new Error('Could not save PK4 files'));
+            transaction.onabort = () => reject(transaction.error || new Error('PK4 save was aborted'));
+        });
+    }
+
+    function renderFiles() {
+        const list = document.getElementById('pk4-list');
+        list.replaceChildren();
+        pk4Files.forEach(record => {
+            const size = record.blob && typeof record.blob.size === 'number'
+                ? record.blob.size
+                : record.size || 0;
+            const item = document.createElement('li');
+            item.textContent = record.name + ' (' + (size / 1048576).toFixed(1) + ' MiB)';
+            list.appendChild(item);
+        });
+    }
+
+    async function downloadDemo(database) {
+        setStatus('Downloading Doom 3 demo PK4 for the first visit...');
+        progressElement.hidden = false;
+        const response = await fetch(DEMO_URL);
+        if (!response.ok) throw new Error('Demo download failed with HTTP ' + response.status);
+        const contentLength = Number(response.headers.get('Content-Length')) || 0;
+        let blob;
+
+        if (response.body && typeof response.body.getReader === 'function') {
+            const reader = response.body.getReader();
+            const chunks = [];
+            let received = 0;
+            while (true) {
+                const result = await reader.read();
+                if (result.done) break;
+                chunks.push(result.value);
+                received += result.value.length;
+                if (contentLength) progressElement.value = Math.min(100, Math.round(received * 100 / contentLength));
+            }
+            blob = new Blob(chunks);
+        } else {
+            blob = await response.blob();
+        }
+
+        if (!blob.size) throw new Error('The downloaded demo PK4 was empty');
+        progressElement.value = 100;
+        await saveFiles(database, [{ name: 'demo00.pk4', blob: blob, addedAt: Date.now() }]);
+        return readFiles(database);
+    }
+
+    async function preparePk4Bytes() {
+        for (const record of pk4Files) {
+            if (record.blob) {
+                record.bytes = new Uint8Array(await record.blob.arrayBuffer());
+                record.size = record.blob.size;
+            }
+        }
+    }
+
+    function startEngine() {
+        window.Module = {
+            canvas: document.getElementById('canvas'),
+            print: text => console.log(text),
+            printErr: text => console.error(text),
+            postRun: [function () { spinnerElement.style.display = 'none'; }],
+            preRun: [function () {
+                const fs = Module.FS;
+                if (!fs) {
+                    throw new Error('The D3wasm filesystem API is unavailable');
+                }
+                try { fs.mkdir('/base'); } catch (error) {
+                    if (!error || error.message !== 'File exists') throw error;
+                }
+                pk4Files.forEach(record => {
+                    if (record.bytes) fs.writeFile('/base/' + record.name, record.bytes);
+                });
+            }],
+            setStatus: function (text) {
+                if (text) setStatus(text);
+                if (!text) spinnerElement.style.display = 'none';
+            },
+            monitorRunDependencies: function (left) {
+                if (!left) {
+                    setStatus('Engine ready');
+                    progressElement.hidden = true;
+                    spinnerElement.style.display = 'none';
+                }
+            }
+        };
+
+        setStatus('Starting D3wasm...');
+        const script = document.createElement('script');
+        script.type = 'text/javascript';
+        script.src = 'd3wasm.js';
+        script.onerror = () => setStatus('Could not load d3wasm.js. Serve this HTML with d3wasm.js and d3wasm.wasm.', true);
+        document.body.appendChild(script);
+    }
+
+    async function initialize() {
+        if (!('indexedDB' in window)) throw new Error('IndexedDB is not supported by this browser');
+        const database = await openDatabase();
+        pk4Files = await readFiles(database);
+        if (!pk4Files.length) pk4Files = await downloadDemo(database);
+        renderFiles();
+        await preparePk4Bytes();
+        progressElement.hidden = true;
+        startEngine();
+    }
+
+    document.getElementById('fullscreen').addEventListener('click', async () => {
+        try {
+            if (document.fullscreenElement) await document.exitFullscreen();
+            else await document.getElementById('game').requestFullscreen();
+        } catch (error) {
+            setStatus('Fullscreen unavailable: ' + error.message, true);
+        }
+    });
+
+    document.getElementById('popup').addEventListener('click', () => {
+        const popup = window.open(location.href, 'opendoom3-game', 'popup=yes,width=1100,height=800,resizable=yes,scrollbars=yes');
+        if (!popup) setStatus('The pop-up window was blocked. Allow pop-ups for this site and try again.', true);
+    });
+
+    fileInput.addEventListener('change', async () => {
+        const selected = Array.from(fileInput.files || []);
+        fileInput.value = '';
+        if (!selected.length) return;
+
+        const invalid = selected.find(file => !file.name.toLowerCase().endsWith('.pk4'));
+        if (invalid) {
+            setStatus(invalid.name + ' is not a PK4 file.', true);
+            return;
+        }
+
+        try {
+            const database = await openDatabase();
+            await saveFiles(database, selected.map(file => ({ name: file.name, blob: file, size: file.size, addedAt: Date.now() })));
+            pk4Files = await readFiles(database);
+            renderFiles();
+            reloadButton.hidden = false;
+            setStatus('PK4 files saved in IndexedDB. Reload the engine to mount the updated files.');
+        } catch (error) {
+            setStatus('Could not save PK4 files: ' + error.message, true);
+        }
+    });
+
+    reloadButton.addEventListener('click', () => location.reload());
+
+    initialize().catch(error => {
+        console.error(error);
+        setStatus(error.message + ' You can still select a local PK4 file.', true);
+        spinnerElement.style.display = 'none';
+    });
+})();
 </script>
-<script async type="text/javascript" src="d3wasm.js"></script>
+
 </body>
 </html>
