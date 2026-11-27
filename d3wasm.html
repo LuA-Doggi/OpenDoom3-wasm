@@ -56,7 +56,7 @@
         Use HOME instead of ESC to return to the menu or skip a cinematic.<br>
         Use INSERT instead of ~ or ` to open the console.<br>
         Arrow keys are WASD by default and can be changed in-game.<br><br>
-        Select local PK4 files you are legally entitled to use. They are stored in IndexedDB and mounted at <code>/base/</code> before the engine starts.
+        Select local PK4 files you are legally entitled to use. They are stored in IndexedDB and mounted at <code>/usr/local/share/d3wasm/base/</code>, the game's configured data directory.
     </div>
 
     <section id="console-panel" aria-label="JavaScript console output">
@@ -74,6 +74,8 @@
     const DEMO_URL = 'https://github.com/Abdess/retrobios/releases/download/large-files/demo00.pk4';
     const DB_NAME = 'OpenDoom3-wasm';
     const STORE_NAME = 'pk4-files';
+    // Confirmed by the engine's own startup log as one of its active search paths.
+    const GAME_DATA_DIR = '/usr/local/share/d3wasm/base';
     const startedAt = Date.now();
     const statusElement = document.getElementById('status');
     const progressElement = document.getElementById('progress');
@@ -103,23 +105,19 @@
         const line = document.createElement('span');
         line.className = level === 'error' ? 'log-error' : level === 'warn' ? 'log-warn' : 'log-line';
         const elapsed = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
-        const text = '[' + elapsed + 's] ' + Array.from(values, formatValue).join(' ');
-        line.textContent = text + '\n';
+        line.textContent = '[' + elapsed + 's] ' + Array.from(values, formatValue).join(' ') + '\n';
         logElement.appendChild(line);
         while (logElement.childNodes.length > 500) logElement.removeChild(logElement.firstChild);
         logElement.scrollTop = logElement.scrollHeight;
     }
 
-    // Mirror live console output into the page while preserving the browser console.
     ['log', 'info', 'warn', 'error', 'debug'].forEach(method => {
         console[method] = (...args) => {
             addLog(method === 'error' ? 'error' : method === 'warn' ? 'warn' : 'log', args);
             nativeConsole[method](...args);
         };
     });
-    window.addEventListener('error', event => {
-        addLog('error', [event.message || 'Uncaught browser error', event.filename ? event.filename + ':' + event.lineno : '']);
-    });
+    window.addEventListener('error', event => addLog('error', [event.message || 'Uncaught browser error', event.filename ? event.filename + ':' + event.lineno : '']));
     window.addEventListener('unhandledrejection', event => addLog('error', ['Unhandled promise rejection:', event.reason]));
 
     function setStatus(text, error = false) {
@@ -130,8 +128,7 @@
     function formatDuration(seconds) {
         if (!Number.isFinite(seconds) || seconds < 0) return 'unknown';
         const rounded = Math.ceil(seconds);
-        if (rounded < 60) return rounded + 's';
-        return Math.floor(rounded / 60) + 'm ' + (rounded % 60) + 's';
+        return rounded < 60 ? rounded + 's' : Math.floor(rounded / 60) + 'm ' + (rounded % 60) + 's';
     }
 
     function updateEta(progress, key) {
@@ -153,7 +150,7 @@
     window.setInterval(() => {
         const elapsed = formatDuration((Date.now() - startedAt) / 1000);
         if (!/estimated .* remaining/.test(etaElement.textContent) && !/complete/i.test(etaElement.textContent)) {
-            etaElement.textContent = 'Elapsed ' + elapsed + ' · ETA unavailable until download progress is reported';
+            etaElement.textContent = 'Elapsed ' + elapsed + ' · ETA unavailable until progress is reported';
         } else {
             etaElement.textContent = etaElement.textContent.replace(/^Elapsed [^·]+/, 'Elapsed ' + elapsed);
         }
@@ -258,22 +255,28 @@
         const fs = Module.FS || (typeof FS !== 'undefined' ? FS : null);
         if (!fs) throw new Error('D3wasm filesystem API is unavailable in preRun');
         if (typeof fs.analyzePath === 'function') {
-            if (!fs.analyzePath('/base').exists) fs.mkdir('/base');
+            if (!fs.analyzePath(GAME_DATA_DIR).exists) fs.mkdirTree(GAME_DATA_DIR);
+        } else if (typeof fs.mkdirTree === 'function') {
+            fs.mkdirTree(GAME_DATA_DIR);
         } else {
-            try { fs.mkdir('/base'); } catch (error) {
+            try { fs.mkdir(GAME_DATA_DIR); } catch (error) {
                 if (!error || !/exist/i.test(error.message || '')) throw error;
             }
         }
+
         pk4Files.forEach(record => {
-            if (record.bytes) fs.writeFile('/base/' + record.name, record.bytes);
+            if (!record.bytes) throw new Error('PK4 data is missing for ' + record.name);
+            const target = GAME_DATA_DIR + '/' + record.name;
+            fs.writeFile(target, record.bytes);
+            console.info('Mounted PK4:', target, '(' + record.bytes.byteLength + ' bytes)');
         });
-        console.info('Mounted PK4 archives in /base:', pk4Files.map(record => record.name).join(', '));
-        setStatus('PK4 archives mounted; initializing game engine…');
+        console.info('Mounted', pk4Files.length, 'PK4 archive(s) in the engine search path', GAME_DATA_DIR);
+        setStatus('PK4 archives mounted in ' + GAME_DATA_DIR + '; initializing game engine…');
     }
 
     function startEngine() {
-        // d3wasm.js pushes setupD3memfs into preRun. Insert its hook ahead of our
-        // mount hook, so the engine's directories exist before archive writes.
+        // d3wasm.js pushes setupD3memfs into preRun. Insert it before our
+        // mount hook so that its filesystem setup runs first.
         const preRunHooks = [];
         preRunHooks.push = function (...callbacks) {
             Array.prototype.unshift.apply(this, callbacks);
@@ -292,18 +295,17 @@
             print: (...args) => console.log(...args),
             printErr: (...args) => console.error(...args),
             setStatus: function (text) {
-                if (text) {
-                    setStatus(text);
-                    const match = String(text).match(/(\d+(?:\.\d+)?)\s*\/\s*(\d+)/);
-                    if (match) {
-                        const current = Number(match[1]);
-                        const total = Number(match[2]);
-                        if (total > 0) {
-                            const fraction = Math.min(1, current / total);
-                            progressElement.hidden = false;
-                            progressElement.value = fraction * 100;
-                            updateEta(fraction, 'emscripten-status');
-                        }
+                if (!text) return;
+                setStatus(text);
+                const match = String(text).match(/(\d+(?:\.\d+)?)\s*\/\s*(\d+)/);
+                if (match) {
+                    const current = Number(match[1]);
+                    const total = Number(match[2]);
+                    if (total > 0) {
+                        const fraction = Math.min(1, current / total);
+                        progressElement.hidden = false;
+                        progressElement.value = fraction * 100;
+                        updateEta(fraction, 'emscripten-status');
                     }
                 }
             },
