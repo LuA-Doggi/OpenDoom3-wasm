@@ -6,22 +6,29 @@
     <meta name="viewport" content="width=device-width, initial-scale=1">
     <title>D3wasm - Doom 3</title>
     <style>
-        body { font-family: arial; margin: 0; background-color: black; color: white; }
+        body { font-family: Arial, sans-serif; margin: 0; background: #000; color: #fff; }
         #toolbar { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; padding: 8px; background: #111; }
-        button, .file-button { background: #292929; border: 1px solid #777; border-radius: 4px; color: white; padding: 7px 10px; cursor: pointer; }
+        button, .file-button { background: #292929; border: 1px solid #777; border-radius: 4px; color: #fff; padding: 7px 10px; cursor: pointer; }
         button:hover, .file-button:hover { background: #444; }
-        button:disabled { opacity: .5; cursor: wait; }
         #status { min-height: 22px; padding: 8px; color: #b8d72e; }
         #status.error { color: #ff8a80; }
-        #progress { width: 300px; max-width: 90%; }
+        #progress { width: 300px; max-width: 90%; margin: 0 8px; }
         #pk4-list { margin: 4px 8px 8px; padding-left: 24px; }
-        #game { position: relative; background: black; }
+        #game { position: relative; background: #000; }
         #game:fullscreen { width: 100vw; height: 100vh; display: grid; place-items: center; }
-        canvas.emscripten { display: block; border: 0; margin: 0 auto; background: black; width: min(960px, 100vw); height: auto; }
+        canvas.emscripten { display: block; border: 0; margin: 0 auto; background: #000; width: min(960px, 100vw); height: auto; }
         #game:fullscreen canvas.emscripten { width: 100%; height: 100%; object-fit: contain; }
         #help { display: none; position: absolute; z-index: 49; right: 10px; top: 50px; max-width: 420px; padding: 10px; border: 1px solid gray; background: rgba(0,0,0,.95); }
-        #spinner { display: inline-block; height: 30px; width: 30px; margin: 8px; border: 2px solid #aaa; border-right-color: transparent; border-radius: 100%; animation: spin .8s linear infinite; }
+        #spinner { display: inline-block; height: 22px; width: 22px; margin: 8px; border: 2px solid #aaa; border-right-color: transparent; border-radius: 100%; animation: spin .8s linear infinite; }
         @keyframes spin { to { transform: rotate(360deg); } }
+        #console-panel { margin: 12px 8px 20px; border: 1px solid #555; background: #090909; }
+        #console-heading { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 7px 9px; background: #1b1b1b; }
+        #console-heading h2 { margin: 0; font-size: 1rem; }
+        #console-log { box-sizing: border-box; height: 220px; overflow: auto; margin: 0; padding: 8px; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px/1.45 ui-monospace, SFMono-Regular, Consolas, monospace; }
+        .log-line { color: #fff; }
+        .log-warn { color: #ffdf57; }
+        .log-error { color: #ff6868; }
+        .muted { color: #aaa; font-size: .85rem; }
     </style>
 </head>
 <body>
@@ -35,12 +42,13 @@
         <button type="button" onclick="toggleHelp()">Help</button>
     </div>
 
-    <div id="status" role="status" aria-live="polite">Preparing game files...</div>
+    <div id="status" role="status" aria-live="polite">Preparing game files…</div>
     <progress id="progress" value="0" max="100" hidden></progress>
+    <div id="spinner" aria-hidden="true"></div>
     <ul id="pk4-list" aria-label="Mounted PK4 files"></ul>
 
     <div id="game">
-        <canvas class="emscripten" id="canvas" oncontextmenu="event.preventPreventDefault()" tabindex="-1"></canvas>
+        <canvas class="emscripten" id="canvas" oncontextmenu="event.preventDefault()" tabindex="-1"></canvas>
     </div>
 
     <div id="help">
@@ -48,9 +56,16 @@
         Use HOME instead of ESC to return to the menu or skip a cinematic.<br>
         Use INSERT instead of ~ or ` to open the console.<br>
         Arrow keys are WASD by default and can be changed in-game.<br><br>
-        Use the local PK4 picker to select files you are legally entitled to use. The files are saved in IndexedDB and mounted at <code>/base/</code> before the engine starts.
+        Select local PK4 files you are legally entitled to use. They are stored in IndexedDB and mounted at <code>/base/</code> before the engine starts.
     </div>
-    <div id="spinner"></div>
+
+    <section id="console-panel" aria-label="JavaScript console output">
+        <div id="console-heading">
+            <h2>Live startup log</h2>
+            <span id="eta" class="muted">Elapsed 0s · ETA pending</span>
+        </div>
+        <pre id="console-log" role="log" aria-live="polite"></pre>
+    </section>
 
 <script>
 (() => {
@@ -59,30 +74,101 @@
     const DEMO_URL = 'https://github.com/Abdess/retrobios/releases/download/large-files/demo00.pk4';
     const DB_NAME = 'OpenDoom3-wasm';
     const STORE_NAME = 'pk4-files';
+    const startedAt = Date.now();
     const statusElement = document.getElementById('status');
     const progressElement = document.getElementById('progress');
     const spinnerElement = document.getElementById('spinner');
     const fileInput = document.getElementById('pk4-input');
     const reloadButton = document.getElementById('reload');
-    let pk4Files = [];
-
-    window.toggleHelp = function () {
-        const help = document.getElementById('help');
-        help.style.display = help.style.display === 'block' ? 'none' : 'block';
+    const logElement = document.getElementById('console-log');
+    const etaElement = document.getElementById('eta');
+    const nativeConsole = {
+        log: console.log.bind(console),
+        info: console.info.bind(console),
+        warn: console.warn.bind(console),
+        error: console.error.bind(console),
+        debug: console.debug.bind(console)
     };
+    let pk4Files = [];
+    let dependencyTotal = 0;
+    const progressSamples = Object.create(null);
+
+    function formatValue(value) {
+        if (typeof value === 'string') return value;
+        if (value instanceof Error) return value.stack || value.message;
+        try { return JSON.stringify(value); } catch (_) { return String(value); }
+    }
+
+    function addLog(level, values) {
+        const line = document.createElement('span');
+        line.className = level === 'error' ? 'log-error' : level === 'warn' ? 'log-warn' : 'log-line';
+        const elapsed = Math.max(0, Math.floor((Date.now() - startedAt) / 1000));
+        const text = '[' + elapsed + 's] ' + Array.from(values, formatValue).join(' ');
+        line.textContent = text + '\n';
+        logElement.appendChild(line);
+        while (logElement.childNodes.length > 500) logElement.removeChild(logElement.firstChild);
+        logElement.scrollTop = logElement.scrollHeight;
+    }
+
+    // Mirror live console output into the page while preserving the browser console.
+    ['log', 'info', 'warn', 'error', 'debug'].forEach(method => {
+        console[method] = (...args) => {
+            addLog(method === 'error' ? 'error' : method === 'warn' ? 'warn' : 'log', args);
+            nativeConsole[method](...args);
+        };
+    });
+    window.addEventListener('error', event => {
+        addLog('error', [event.message || 'Uncaught browser error', event.filename ? event.filename + ':' + event.lineno : '']);
+    });
+    window.addEventListener('unhandledrejection', event => addLog('error', ['Unhandled promise rejection:', event.reason]));
 
     function setStatus(text, error = false) {
         statusElement.textContent = text;
         statusElement.classList.toggle('error', error);
     }
 
+    function formatDuration(seconds) {
+        if (!Number.isFinite(seconds) || seconds < 0) return 'unknown';
+        const rounded = Math.ceil(seconds);
+        if (rounded < 60) return rounded + 's';
+        return Math.floor(rounded / 60) + 'm ' + (rounded % 60) + 's';
+    }
+
+    function updateEta(progress, key) {
+        if (!Number.isFinite(progress) || progress <= 0 || progress > 1) return;
+        const now = Date.now();
+        const sample = progressSamples[key];
+        if (!sample || progress < sample.progress) {
+            progressSamples[key] = { progress, time: now };
+            return;
+        }
+        const elapsed = (now - sample.time) / 1000;
+        const advanced = progress - sample.progress;
+        if (elapsed < 2 || advanced <= 0.005) return;
+        const secondsRemaining = elapsed / advanced * (1 - progress);
+        progressSamples[key] = { progress, time: now };
+        etaElement.textContent = 'Elapsed ' + formatDuration((now - startedAt) / 1000) + ' · estimated ' + formatDuration(secondsRemaining) + ' remaining';
+    }
+
+    window.setInterval(() => {
+        const elapsed = formatDuration((Date.now() - startedAt) / 1000);
+        if (!/estimated .* remaining/.test(etaElement.textContent) && !/complete/i.test(etaElement.textContent)) {
+            etaElement.textContent = 'Elapsed ' + elapsed + ' · ETA unavailable until download progress is reported';
+        } else {
+            etaElement.textContent = etaElement.textContent.replace(/^Elapsed [^·]+/, 'Elapsed ' + elapsed);
+        }
+    }, 1000);
+
+    window.toggleHelp = function () {
+        const help = document.getElementById('help');
+        help.style.display = help.style.display === 'block' ? 'none' : 'block';
+    };
+
     function openDatabase() {
         return new Promise((resolve, reject) => {
             const request = indexedDB.open(DB_NAME, 1);
             request.onupgradeneeded = () => {
-                if (!request.result.objectStoreNames.contains(STORE_NAME)) {
-                    request.result.createObjectStore(STORE_NAME, { keyPath: 'name' });
-                }
+                if (!request.result.objectStoreNames.contains(STORE_NAME)) request.result.createObjectStore(STORE_NAME, { keyPath: 'name' });
             };
             request.onsuccess = () => resolve(request.result);
             request.onerror = () => reject(request.error || new Error('Could not open IndexedDB'));
@@ -100,9 +186,8 @@
     function saveFiles(database, records) {
         return new Promise((resolve, reject) => {
             const transaction = database.transaction(STORE_NAME, 'readwrite');
-            const store = transaction.objectStore(STORE_NAME);
-            records.forEach(record => store.put(record));
-            transaction.oncomplete = () => resolve();
+            records.forEach(record => transaction.objectStore(STORE_NAME).put(record));
+            transaction.oncomplete = resolve;
             transaction.onerror = () => reject(transaction.error || new Error('Could not save PK4 files'));
             transaction.onabort = () => reject(transaction.error || new Error('PK4 save was aborted'));
         });
@@ -112,9 +197,7 @@
         const list = document.getElementById('pk4-list');
         list.replaceChildren();
         pk4Files.forEach(record => {
-            const size = record.blob && typeof record.blob.size === 'number'
-                ? record.blob.size
-                : record.size || 0;
+            const size = record.blob && typeof record.blob.size === 'number' ? record.blob.size : record.size || 0;
             const item = document.createElement('li');
             item.textContent = record.name + ' (' + (size / 1048576).toFixed(1) + ' MiB)';
             list.appendChild(item);
@@ -122,88 +205,149 @@
     }
 
     async function downloadDemo(database) {
-        setStatus('Downloading Doom 3 demo PK4 for the first visit...');
+        setStatus('Downloading Doom 3 demo PK4 for the first visit…');
+        console.info('Starting demo PK4 download:', DEMO_URL);
         progressElement.hidden = false;
         const response = await fetch(DEMO_URL);
         if (!response.ok) throw new Error('Demo download failed with HTTP ' + response.status);
         const contentLength = Number(response.headers.get('Content-Length')) || 0;
-        let blob;
-
+        if (!contentLength) console.warn('Demo server did not report Content-Length; download ETA cannot be calculated.');
+        const chunks = [];
+        let received = 0;
         if (response.body && typeof response.body.getReader === 'function') {
             const reader = response.body.getReader();
-            const chunks = [];
-            let received = 0;
             while (true) {
                 const result = await reader.read();
                 if (result.done) break;
                 chunks.push(result.value);
-                received += result.value.length;
-                if (contentLength) progressElement.value = Math.min(100, Math.round(received * 100 / contentLength));
+                received += result.value.byteLength;
+                if (contentLength) {
+                    const fraction = Math.min(1, received / contentLength);
+                    progressElement.value = fraction * 100;
+                    updateEta(fraction, 'demo');
+                    setStatus('Downloading demo PK4… ' + Math.round(fraction * 100) + '% (' + (received / 1048576).toFixed(1) + ' / ' + (contentLength / 1048576).toFixed(1) + ' MiB)');
+                } else {
+                    setStatus('Downloading demo PK4… ' + (received / 1048576).toFixed(1) + ' MiB received');
+                }
             }
-            blob = new Blob(chunks);
         } else {
-            blob = await response.blob();
+            const blobResponse = await response.blob();
+            chunks.push(blobResponse);
+            received = blobResponse.size;
         }
-
+        const blob = new Blob(chunks);
         if (!blob.size) throw new Error('The downloaded demo PK4 was empty');
         progressElement.value = 100;
-        await saveFiles(database, [{ name: 'demo00.pk4', blob: blob, addedAt: Date.now() }]);
+        await saveFiles(database, [{ name: 'demo00.pk4', blob, size: blob.size, addedAt: Date.now() }]);
+        console.info('Demo PK4 downloaded and stored:', (blob.size / 1048576).toFixed(1) + ' MiB');
         return readFiles(database);
     }
 
     async function preparePk4Bytes() {
         for (const record of pk4Files) {
             if (record.blob) {
+                setStatus('Reading ' + record.name + ' into memory…');
                 record.bytes = new Uint8Array(await record.blob.arrayBuffer());
                 record.size = record.blob.size;
             }
         }
+        console.info('Prepared', pk4Files.length, 'PK4 archive(s) for the engine.');
+    }
+
+    function mountPk4Files() {
+        const fs = Module.FS || (typeof FS !== 'undefined' ? FS : null);
+        if (!fs) throw new Error('D3wasm filesystem API is unavailable in preRun');
+        if (typeof fs.analyzePath === 'function') {
+            if (!fs.analyzePath('/base').exists) fs.mkdir('/base');
+        } else {
+            try { fs.mkdir('/base'); } catch (error) {
+                if (!error || !/exist/i.test(error.message || '')) throw error;
+            }
+        }
+        pk4Files.forEach(record => {
+            if (record.bytes) fs.writeFile('/base/' + record.name, record.bytes);
+        });
+        console.info('Mounted PK4 archives in /base:', pk4Files.map(record => record.name).join(', '));
+        setStatus('PK4 archives mounted; initializing game engine…');
     }
 
     function startEngine() {
+        // d3wasm.js pushes setupD3memfs into preRun. Insert its hook ahead of our
+        // mount hook, so the engine's directories exist before archive writes.
+        const preRunHooks = [];
+        preRunHooks.push = function (...callbacks) {
+            Array.prototype.unshift.apply(this, callbacks);
+            return this.length;
+        };
+        preRunHooks.push(mountPk4Files);
         window.Module = {
             canvas: document.getElementById('canvas'),
-            print: text => console.log(text),
-            printErr: text => console.error(text),
-            postRun: [function () { spinnerElement.style.display = 'none'; }],
-            preRun: [function () {
-                const fs = Module.FS;
-                if (!fs) {
-                    throw new Error('The D3wasm filesystem API is unavailable');
-                }
-                try { fs.mkdir('/base'); } catch (error) {
-                    if (!error || error.message !== 'File exists') throw error;
-                }
-                pk4Files.forEach(record => {
-                    if (record.bytes) fs.writeFile('/base/' + record.name, record.bytes);
-                });
+            preRun: preRunHooks,
+            postRun: [function () {
+                spinnerElement.style.display = 'none';
+                etaElement.textContent = 'Elapsed ' + formatDuration((Date.now() - startedAt) / 1000) + ' · complete';
+                setStatus('Engine startup complete.');
+                console.info('Engine postRun completed.');
             }],
+            print: (...args) => console.log(...args),
+            printErr: (...args) => console.error(...args),
             setStatus: function (text) {
-                if (text) setStatus(text);
-                if (!text) spinnerElement.style.display = 'none';
+                if (text) {
+                    setStatus(text);
+                    const match = String(text).match(/(\d+(?:\.\d+)?)\s*\/\s*(\d+)/);
+                    if (match) {
+                        const current = Number(match[1]);
+                        const total = Number(match[2]);
+                        if (total > 0) {
+                            const fraction = Math.min(1, current / total);
+                            progressElement.hidden = false;
+                            progressElement.value = fraction * 100;
+                            updateEta(fraction, 'emscripten-status');
+                        }
+                    }
+                }
             },
             monitorRunDependencies: function (left) {
+                dependencyTotal = Math.max(dependencyTotal, left);
+                if (dependencyTotal > 0) {
+                    const fraction = Math.max(0, Math.min(1, (dependencyTotal - left) / dependencyTotal));
+                    progressElement.hidden = false;
+                    progressElement.value = fraction * 100;
+                    updateEta(fraction, 'dependencies');
+                    setStatus('Preparing engine… ' + (dependencyTotal - left) + ' / ' + dependencyTotal + ' dependencies');
+                }
                 if (!left) {
-                    setStatus('Engine ready');
-                    progressElement.hidden = true;
-                    spinnerElement.style.display = 'none';
+                    setStatus('Engine dependencies loaded; starting game…');
+                    console.info('All engine dependencies loaded; waiting for game startup.');
                 }
             }
         };
 
-        setStatus('Starting D3wasm...');
+        setStatus('Loading d3wasm.js and WebAssembly engine…');
+        console.info('Loading engine script d3wasm.js');
         const script = document.createElement('script');
-        script.type = 'text/javascript';
+        script.async = true;
         script.src = 'd3wasm.js';
-        script.onerror = () => setStatus('Could not load d3wasm.js. Serve this HTML with d3wasm.js and d3wasm.wasm.', true);
+        script.onerror = () => {
+            const message = 'Could not load d3wasm.js. Serve this HTML with d3wasm.js and d3wasm.wasm.';
+            setStatus(message, true);
+            console.error(message);
+        };
         document.body.appendChild(script);
     }
 
     async function initialize() {
+        console.info('Launcher started. Opening IndexedDB…');
         if (!('indexedDB' in window)) throw new Error('IndexedDB is not supported by this browser');
         const database = await openDatabase();
+        console.info('IndexedDB opened. Checking for stored PK4 archives…');
         pk4Files = await readFiles(database);
-        if (!pk4Files.length) pk4Files = await downloadDemo(database);
+        if (!pk4Files.length) {
+            console.info('No stored archives found; downloading the demo on first visit.');
+            pk4Files = await downloadDemo(database);
+        } else {
+            console.info('Found', pk4Files.length, 'stored PK4 archive(s).');
+        }
         renderFiles();
         await preparePk4Bytes();
         progressElement.hidden = true;
@@ -216,25 +360,28 @@
             else await document.getElementById('game').requestFullscreen();
         } catch (error) {
             setStatus('Fullscreen unavailable: ' + error.message, true);
+            console.error('Fullscreen failed:', error);
         }
     });
 
     document.getElementById('popup').addEventListener('click', () => {
         const popup = window.open(location.href, 'opendoom3-game', 'popup=yes,width=1100,height=800,resizable=yes,scrollbars=yes');
-        if (!popup) setStatus('The pop-up window was blocked. Allow pop-ups for this site and try again.', true);
+        if (!popup) {
+            setStatus('The pop-up window was blocked. Allow pop-ups for this site and try again.', true);
+            console.warn('Popup blocked by the browser.');
+        }
     });
 
     fileInput.addEventListener('change', async () => {
         const selected = Array.from(fileInput.files || []);
         fileInput.value = '';
         if (!selected.length) return;
-
         const invalid = selected.find(file => !file.name.toLowerCase().endsWith('.pk4'));
         if (invalid) {
             setStatus(invalid.name + ' is not a PK4 file.', true);
+            console.error('Rejected selected file; expected .pk4:', invalid.name);
             return;
         }
-
         try {
             const database = await openDatabase();
             await saveFiles(database, selected.map(file => ({ name: file.name, blob: file, size: file.size, addedAt: Date.now() })));
@@ -242,20 +389,21 @@
             renderFiles();
             reloadButton.hidden = false;
             setStatus('PK4 files saved in IndexedDB. Reload the engine to mount the updated files.');
+            console.info('Saved local PK4 file(s):', selected.map(file => file.name).join(', '));
         } catch (error) {
             setStatus('Could not save PK4 files: ' + error.message, true);
+            console.error('Saving local PK4 files failed:', error);
         }
     });
 
     reloadButton.addEventListener('click', () => location.reload());
 
     initialize().catch(error => {
-        console.error(error);
         setStatus(error.message + ' You can still select a local PK4 file.', true);
         spinnerElement.style.display = 'none';
+        console.error('Launcher initialization failed:', error);
     });
 })();
 </script>
-
 </body>
 </html>
